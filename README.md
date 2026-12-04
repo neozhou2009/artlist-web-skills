@@ -9,6 +9,8 @@ Artlist 网页生图与视频生成 skills，可供支持 SKILL.md 的 Codex、W
 - `artlist-web-unlimited-image/`：生图与图片编辑；附带 `scripts/artlist_storyboard.py` 和 `requirements.txt`，可运行 Nano Banana 2.1 CDP 流水线。
 - `artlist-web-unlimited-video/`：视频模型设置、参考上传、任务跟踪与下载；2026-12 起附带可选的 `scripts/artlist_video.py`（豆包宿主程序化流水线，说明见该目录 SKILL.md 末尾「豆包（Doubao）宿主」一节）。
 
+两个脚本自 2026-12 起支持 macOS / Linux，Windows 行为不变；Chrome 路径、profile、快捷键与下载方式的分平台说明见 [PLATFORM-SETUP.md](PLATFORM-SETUP.md)。
+
 ## 上传修复
 
 旧发布版要求先打开菜单再用 filechooser；菜单重渲染可能使控件失效。现在优先通过真实 Chrome 的独立登录 profile + Playwright CDP，直接对正确的 `input[type=file]` 调用 `set_input_files`，避免系统选文件窗口。上传后仍须核对缩略图、标签、身份与用途。

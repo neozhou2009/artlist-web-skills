@@ -19,15 +19,27 @@ import argparse
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
+import sys
 import time
 import urllib.request
 
 from playwright.sync_api import sync_playwright
 
-CDP = "http://127.0.0.1:9222"
-CHROME = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
-PROFILE = r"C:\chrome-cdp-profile"
+# 连接与浏览器路径：默认按当前操作系统选择，可用环境变量覆盖（跨机器/自定义安装时使用）
+CDP = os.environ.get("ARTLIST_CDP", "http://127.0.0.1:9222")
+if os.name == "nt":
+    _default_chrome = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+    _default_profile = r"C:\chrome-cdp-profile"
+elif sys.platform == "darwin":
+    _default_chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+    _default_profile = os.path.expanduser("~/.artlist-cdp-profile")
+else:
+    _default_chrome = shutil.which("google-chrome") or shutil.which("chromium") or "google-chrome"
+    _default_profile = os.path.expanduser("~/.artlist-cdp-profile")
+CHROME = os.environ.get("ARTLIST_CHROME", _default_chrome)
+PROFILE = os.environ.get("ARTLIST_PROFILE", _default_profile)
 # 默认进 Artlist 生成页；需要把素材落在指定项目/文件夹时用 --project 传该文件夹 URL。
 DEFAULT_PROJECT = "https://toolkit.artlist.io/new?mode=image"
 
@@ -52,7 +64,7 @@ def ensure_chrome(url, timeout=45):
         raise SystemExit(f"Chrome not found: {CHROME}")
     log("cdp chrome: starting")
     subprocess.Popen(
-        [CHROME, "--remote-debugging-port=9222", f"--user-data-dir={PROFILE}",
+        [CHROME, f"--remote-debugging-port={CDP.split(':')[-1].rstrip('/')}", f"--user-data-dir={PROFILE}",
          "--no-first-run", "--no-default-browser-check", "--new-window", url],
         creationflags=getattr(subprocess, "DETACHED_PROCESS", 0)
         | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
@@ -69,30 +81,76 @@ def ensure_chrome(url, timeout=45):
 
 def connect():
     pw = sync_playwright().start()
-    browser = pw.chromium.connect_over_cdp(CDP)
+    browser = pw.chromium.connect_over_cdp(CDP, no_defaults=True)
     ctx = browser.contexts[0]
     pages = [p for p in ctx.pages if "artlist.io" in p.url]
     page = pages[-1] if pages else (ctx.pages[0] if ctx.pages else ctx.new_page())
     return pw, browser, page
 
 
-def ensure_settings(page, ratio="16:9"):
-    # 模型 -> Nano Banana 2.1
+def click_option(page, text):
+    # MUI 设置项是 label 包隐藏 radio，role=radio 定位不到，按可见文案点 label
+    return page.evaluate("""(t) => {
+        const labels = [...document.querySelectorAll('label')];
+        const el = labels.find(l => (l.innerText || '').trim() === t);
+        if (!el) return false;
+        el.click();
+        return true;
+    }""", text)
+
+
+def settings_summary(page):
+    # 面板关闭时才能稳定读到设置按钮文案
+    return page.evaluate("""() => {
+        const b = document.querySelector('button[aria-label="Open generation settings"]');
+        return b ? (b.innerText || '').trim() : '';
+    }""")
+
+
+def pick_model(page, model):
+    # 模型列表项是 role=button 的 MUI 列表项，不是 menuitem
+    cur = page.get_by_role("button", name="Select model").inner_text().strip()
+    if cur.startswith(model):
+        log(f"model already: {cur}")
+        return
     page.get_by_role("button", name="Select model").click()
-    page.get_by_role("menuitem", name="Nano Banana 2.1").click()
-    log("model: Nano Banana 2.1")
+    page.wait_for_timeout(1200)
+    ok = page.evaluate("""(n) => {
+        const items = [...document.querySelectorAll('[role=button]')];
+        const el = items.find(e => (e.innerText || '').trim().split('\\n')[0].trim().startsWith(n));
+        if (!el) return false;
+        el.click();
+        return true;
+    }""", model)
+    page.wait_for_timeout(2000)
+    log(f"model: {page.get_by_role('button', name='Select model').inner_text().strip()}")
+    if not ok:
+        raise SystemExit(f"Model not found in menu: {model}")
+
+
+def ensure_settings(page, ratio="16:9", model="Nano Banana 2.1"):
+    pick_model(page, model)
 
     # 画幅/画质/思考档/张数
     page.get_by_role("button", name="Open generation settings").click()
-    page.wait_for_timeout(400)
-    for radio, label in ((ratio, ratio), ("1K", "1K"), ("Medium", "Medium"), ("1", "1 image")):
-        try:
-            page.get_by_role("radio", name=radio, exact=True).click()
-            page.wait_for_timeout(200)
-        except Exception as exc:
-            raise SystemExit(f"Cannot confirm setting {label}; generation stopped: {exc}")
+    page.wait_for_timeout(900)
+    for target in (ratio, "1K", "Medium"):
+        if not click_option(page, target):
+            page.keyboard.press("Escape")
+            cur = settings_summary(page)
+            if target in cur:
+                log(f"setting already {target}")
+                page.get_by_role("button", name="Open generation settings").click()
+                page.wait_for_timeout(600)
+                continue
+            raise SystemExit(f"Setting not found: {target} (current: {cur!r})")
+        page.wait_for_timeout(500)
+    # 张数：新版 UI 文案是 "1"，旧版是 "1 image"
+    if not (click_option(page, "1") or click_option(page, "1 image")):
+        log("warning: image count option not found; keep page default")
     page.keyboard.press("Escape")
-    page.wait_for_timeout(300)
+    page.wait_for_timeout(600)
+    log("settings: " + settings_summary(page).replace("\n", " / "))
 
     # Unlimited 开关
     sw = page.get_by_role("switch", name="Unlimited")
@@ -153,7 +211,7 @@ def attach_refs(page, refs):
 def fill_prompt(page, prompt):
     editor = page.locator('[contenteditable="true"]').first
     editor.click()
-    page.keyboard.press("Control+A")
+    page.keyboard.press("Meta+A" if sys.platform == "darwin" else "Control+A")
     page.keyboard.press("Backspace")
     editor.fill(prompt)
     page.wait_for_timeout(500)
@@ -190,10 +248,27 @@ def download_asset(page, href, out_path):
     link = page.locator(f'a[href*="assetId={href.split("assetId=")[1].split("&")[0]}"]').first
     link.click(timeout=20000)
     page.wait_for_timeout(3000)
-    with page.expect_download(timeout=180000) as dl:
-        page.get_by_role("button", name="Download").click(timeout=20000)
-    dl.value.save_as(out_path)
-    log(f"saved: {out_path} ({os.path.getsize(out_path)} bytes)")
+    # no_defaults 连接下 Playwright 不接管下载事件，改为页面级 CDP 指定下载目录后轮询文件
+    out_dir = str(Path(out_path).resolve().parent)
+    before = set(os.listdir(out_dir))
+    try:
+        cdp = page.context.new_cdp_session(page)
+        cdp.send("Page.setDownloadBehavior", {"behavior": "allow", "downloadPath": out_dir})
+        log("download behavior: page-level allow")
+    except Exception as exc:
+        log(f"warning: set download behavior failed: {exc}")
+    page.get_by_role("button", name="Download").click(timeout=30000)
+    deadline = time.time() + 240
+    while time.time() < deadline:
+        page.wait_for_timeout(2000)
+        fresh = [f for f in sorted(set(os.listdir(out_dir)) - before)
+                 if not f.endswith(".crdownload") and not f.startswith(".")]
+        if fresh:
+            src = os.path.join(out_dir, fresh[0])
+            os.replace(src, out_path)
+            log(f"saved: {out_path} ({os.path.getsize(out_path)} bytes)")
+            return
+    raise SystemExit("Download timed out; check the Artlist asset page and the download folder")
 
 
 def main():

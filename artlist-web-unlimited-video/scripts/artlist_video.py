@@ -21,15 +21,26 @@
 import argparse
 import json
 import os
+import shutil
 import subprocess
+import sys
 import time
 import urllib.request
 
 from playwright.sync_api import sync_playwright
 
 CDP = os.environ.get("ARTLIST_CDP", "http://127.0.0.1:9222")
-CHROME = os.environ.get("ARTLIST_CHROME", r"C:\Program Files\Google\Chrome\Application\chrome.exe")
-PROFILE = os.environ.get("ARTLIST_PROFILE", r"C:\chrome-cdp-profile")
+if os.name == "nt":
+    _default_chrome = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+    _default_profile = r"C:\chrome-cdp-profile"
+elif sys.platform == "darwin":
+    _default_chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+    _default_profile = os.path.expanduser("~/.artlist-cdp-profile")
+else:
+    _default_chrome = shutil.which("google-chrome") or shutil.which("chromium") or "google-chrome"
+    _default_profile = os.path.expanduser("~/.artlist-cdp-profile")
+CHROME = os.environ.get("ARTLIST_CHROME", _default_chrome)
+PROFILE = os.environ.get("ARTLIST_PROFILE", _default_profile)
 VIDEO_URL = "https://toolkit.artlist.io/new?mode=video"
 
 
@@ -53,7 +64,7 @@ def ensure_chrome(url, timeout=45):
         raise SystemExit(f"Chrome not found: {CHROME}")
     log("cdp chrome: starting")
     subprocess.Popen(
-        [CHROME, "--remote-debugging-port=9222", f"--user-data-dir={PROFILE}",
+        [CHROME, f"--remote-debugging-port={CDP.split(':')[-1].rstrip('/')}", f"--user-data-dir={PROFILE}",
          "--no-first-run", "--no-default-browser-check", "--new-window", url],
         creationflags=getattr(subprocess, "DETACHED_PROCESS", 0)
         | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
@@ -70,7 +81,7 @@ def ensure_chrome(url, timeout=45):
 
 def connect(pw):
     """复用已打开的 Artlist 视频页，没有就新开。"""
-    browser = pw.chromium.connect_over_cdp(CDP)
+    browser = pw.chromium.connect_over_cdp(CDP, no_defaults=True)
     ctx = browser.contexts[0]
     pages = [p for p in ctx.pages if "artlist.io" in p.url]
     page = pages[-1] if pages else (ctx.pages[0] if ctx.pages else ctx.new_page())
@@ -100,10 +111,20 @@ def select_model(page, model):
         log(f"model already: {cur}")
         return
     page.get_by_role("button", name="Select model").click()
-    page.wait_for_timeout(900)
-    page.get_by_role("menuitem").filter(has_text=model).first.click()
-    page.wait_for_timeout(1500)
-    log(f"model: {page.get_by_role('button', name='Select model').inner_text().strip()}")
+    page.wait_for_timeout(1200)
+    # 模型列表项是 role=button 的 MUI 列表项，不是 menuitem；按首行前缀匹配
+    ok = page.evaluate("""(n) => {
+        const items = [...document.querySelectorAll('[role=button]')];
+        const el = items.find(e => (e.innerText || '').trim().split('\\n')[0].trim().startsWith(n));
+        if (!el) return false;
+        el.click();
+        return true;
+    }""", model)
+    page.wait_for_timeout(2000)
+    cur = page.get_by_role("button", name="Select model").inner_text().strip()
+    log(f"model: {cur}")
+    if not ok and not cur.startswith(model):
+        raise SystemExit(f"Model not found: {model} (current: {cur!r})")
 
 
 def click_option(page, text):
@@ -170,7 +191,7 @@ def attach(page, kind, paths):
 def fill_prompt(page, prompt):
     editor = page.locator('[contenteditable="true"]').first
     editor.click()
-    page.keyboard.press("Control+A")
+    page.keyboard.press("Meta+A" if sys.platform == "darwin" else "Control+A")
     page.keyboard.press("Backspace")
     editor.fill(prompt)
     page.wait_for_timeout(600)
@@ -203,10 +224,27 @@ def download(page, href, out_path):
     asset_id = href.split("assetId=")[1].split("&")[0]
     page.locator(f'a[href*="assetId={asset_id}"]').first.click(timeout=30000)
     page.wait_for_timeout(4000)
-    with page.expect_download(timeout=300000) as dl:
-        page.get_by_role("button", name="Download").first.click(timeout=30000)
-    dl.value.save_as(out_path)
-    log(f"saved: {out_path} ({os.path.getsize(out_path)} bytes)")
+    # no_defaults 连接下 Playwright 不接管下载事件，改用页面级 CDP 指定下载目录后轮询
+    out_dir = os.path.dirname(os.path.abspath(out_path))
+    before = set(os.listdir(out_dir))
+    try:
+        cdp = page.context.new_cdp_session(page)
+        cdp.send("Page.setDownloadBehavior", {"behavior": "allow", "downloadPath": out_dir})
+        log("download behavior: page-level allow")
+    except Exception as exc:
+        log(f"warning: set download behavior failed: {exc}")
+    page.get_by_role("button", name="Download").first.click(timeout=30000)
+    deadline = time.time() + 600
+    while time.time() < deadline:
+        page.wait_for_timeout(3000)
+        fresh = [f for f in sorted(set(os.listdir(out_dir)) - before)
+                 if not f.endswith(".crdownload") and not f.startswith(".")]
+        if fresh:
+            src = os.path.join(out_dir, fresh[0])
+            os.replace(src, out_path)
+            log(f"saved: {out_path} ({os.path.getsize(out_path)} bytes)")
+            return
+    raise SystemExit("Download timed out; check the Artlist asset page")
 
 
 def main():
