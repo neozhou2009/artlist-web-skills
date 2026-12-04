@@ -7,7 +7,7 @@ Artlist 网页生图与视频生成 skills，可供支持 SKILL.md 的 Codex、W
 下载本仓库最新版本，将需要的完整目录安装到宿主的 skills 目录；不要只复制 SKILL.md。已安装旧版时替换整个对应目录，并重新加载 skill 或开启新会话，避免继续使用缓存的旧指令。
 
 - `artlist-web-unlimited-image/`：生图与图片编辑；附带 `scripts/artlist_storyboard.py` 和 `requirements.txt`，可运行 Nano Banana 2.1 CDP 流水线。
-- `artlist-web-unlimited-video/`：视频模型设置、参考上传、任务跟踪与下载；没有附带通用视频自动生成脚本。
+- `artlist-web-unlimited-video/`：视频模型设置、参考上传、任务跟踪与下载；2026-12 起附带可选的 `scripts/artlist_video.py`（豆包宿主程序化流水线，说明见该目录 SKILL.md 末尾「豆包（Doubao）宿主」一节）。
 
 ## 上传修复
 

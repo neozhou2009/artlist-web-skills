@@ -57,4 +57,17 @@ description: Generate videos in Artlist website Unlimited mode using Seedance 2.
 - 需要连续片段时，可在视频详情选择 Use as → Extract Frame，移动 Frame position 到末尾，使用 Use Frame → Start Frame；检查第二段的首帧已添加。尾帧引用有助于画面衔接，但生成后仍需检查运动、画面和音频接点。
 - 用户要求下载时，通过视频详情中的 Download 或支持的下载事件保存原片，记录文件与片段的对应关系。用户要求合成时保留原片，按目标时长剪接，检查分辨率、帧率、音轨、时长与实际接缝；清晰说明是否完成视听审片。
 
+## 豆包（Doubao）宿主：程序化单镜头脚本
+
+本节只补充豆包宿主的执行方式，上文面向其他宿主的流程、判断规则和停止条件不变，未作修改。
+
+- `scripts/artlist_video.py` 是可运行的完整流水线：选模型 → 设画幅/分辨率 → 确认 Unlimited → `set_input_files` 挂图片/视频参考 → 填提示词 → Generate → 轮询新素材 → 详情页 Download。
+- 依赖见同目录 `requirements.txt`（Playwright + 本机 Chrome CDP）。默认连接 `127.0.0.1:9222`，未启动时用独立 profile `C:\chrome-cdp-profile` 拉起 Chrome；可用环境变量 `ARTLIST_CDP`、`ARTLIST_CHROME`、`ARTLIST_PROFILE` 覆盖。
+- 首次仍须在该 Chrome 窗口**人工登录** Artlist。脚本不输密码、不处理验证码，遇到登录墙应把浏览器控制权交还用户。
+- 用法：`python scripts/artlist_video.py --prompt-file p.txt --out out.mp4 --model "Gemini Omni 1.2 Flash" --ratio 16:9 --res 720p [--image-refs "a.jpg;b.jpg"] [--video-refs "c.mp4"] [--prepare-only] [--shot preview.png]`。参考素材写分号分隔的绝对路径，直接赋值给隐藏 `input[type=file]`，不点界面上的上传按钮、不弹系统选文件框。
+- 停止条件：Unlimited 未开启、参考 `input[type=file]` 数量不为 1、设置项不存在、输出文件已存在时停止；不退回付费档、不重复提交。
+- 页面细节（2026-12 实测）：参数面板选项是 MUI `label` 包隐藏 radio，`get_by_role("radio")` 定位不到，需按可见文案点 `label`；面板打开时读取设置按钮文案会超时，须先 Escape 再用 JS 取文本；`1080p`/`4K` 不带 ∞，会扣积分。
+- 2026-12-03 豆包宿主实测：Gemini Omni 1.2 Flash / 16:9 / 720p / 5 秒，Unlimited 开启，约 60 秒出片，1280×720 H.264 + AAC 立体声（RMS −33.2 dB、峰值 −0.1 dB，逐 0.5 秒能量 −66.8 ~ −24.6 dB）；图片与视频参考分别以 `@img1`、`@vid1` 标签挂载成功。
+- 豆包宿主安装：把 `artlist-web-unlimited-video/` 整目录放入宿主 skills 目录（Windows 默认 `%USERPROFILE%\.agents\skills\`），`pip install -r requirements.txt`，并用装有 Playwright 的解释器运行（如 `py -3.12`，默认 `python` 可能是没有 Playwright 的版本）。
+
 
